@@ -248,7 +248,8 @@ Status Listener::start() noexcept {
         return Status(core::error_code::invalid_state);
     }
     if (::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
-        ::listen(fd, 128) != 0) {
+        ::listen(fd, 128) != 0 ||
+        ::bolt::api::proto::detail::listen_nonblocking(fd) != 0) {
         net::sys::close_socket(fd);
         return Status(core::error_code::host_error);
     }
@@ -280,7 +281,7 @@ int Listener::accept_one(int timeout_ms) noexcept {
     const int ready = wait_readable(fd, timeout_ms);
     if (ready <= 0) return -1;
     if (fd_.load(std::memory_order_acquire) < 0) return -1;
-    const int c = static_cast<int>(::accept(fd, nullptr, nullptr));
+    const int c = ::bolt::api::proto::detail::accept_blocking(fd);
     if (c >= 0) {   // small request/response messages: no Nagle (a ~40 ms stall with delayed ACK on Linux)
         int one = 1;
         (void)::setsockopt(c, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));

@@ -243,7 +243,7 @@ transport::Status Neo4jBoltListener::start() {
 
     // Multiple workers may observe the same readiness. The losing accept
     // must return would-block rather than park forever on a drained backlog.
-    if (net::sys::set_nonblocking(fd) != 0) {
+    if (::bolt::api::proto::detail::listen_nonblocking(fd) != 0) {
         net::sys::close_socket(fd);
         return transport::Status(core::error_code::host_error);
     }
@@ -277,17 +277,11 @@ int Neo4jBoltListener::accept_one(int timeout_ms) noexcept {
     if (ready <= 0) return -1;
     // Re-check: stop() may have closed the fd between select() and accept().
     if (fd_.load(std::memory_order_acquire) < 0) return -1;
-    const int c = static_cast<int>(::accept(fd, nullptr, nullptr));
+    const int c = ::bolt::api::proto::detail::accept_blocking(fd);
     if (c < 0) return -1;
     // Bolt is request/response over small messages: Nagle plus delayed ACK costs ~40 ms a round trip on Linux.
     int one = 1;
     (void)::setsockopt(c, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
-    // Some platforms inherit the listener mode. Connections use bounded
-    // readiness-gated blocking I/O, so restore that mode explicitly.
-    if (net::sys::set_nonblocking(c, false) != 0) {
-        net::sys::close_socket(c);
-        return -1;
-    }
     assert(c >= 0);
     return c;
 }

@@ -816,7 +816,8 @@ public:
         addr.sin_port = htons(requested_port_);
         if (::inet_pton(AF_INET, host_.c_str(), &addr.sin_addr) != 1 ||
             ::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
-            ::listen(fd, 128) != 0) {
+            ::listen(fd, 128) != 0 ||
+            ::bolt::api::proto::detail::listen_nonblocking(fd) != 0) {
             net::sys::close_socket(fd);
             return Status(core::error_code::host_error);
         }
@@ -851,7 +852,8 @@ public:
         std::memcpy(addr.sun_path, unix_path_.c_str(), unix_path_.size() + 1);
         (void)::unlink(unix_path_.c_str());
         if (::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
-            ::listen(fd, 128) != 0) {
+            ::listen(fd, 128) != 0 ||
+            ::bolt::api::proto::detail::listen_nonblocking(fd) != 0) {
             net::sys::close_socket(fd);
             return Status(core::error_code::host_error);
         }
@@ -866,7 +868,7 @@ public:
         if (fd < 0) return -1;
         if (::bolt::api::proto::detail::wait_readable(fd, timeout_ms) <= 0) return -1;
         if (fd_.load(std::memory_order_acquire) < 0) return -1;
-        const int c = static_cast<int>(::accept(fd, nullptr, nullptr));
+        const int c = ::bolt::api::proto::detail::accept_blocking(fd);
         if (c >= 0 && !unix_path_.empty()) {
             // macOS Unix sockets default to 8 KiB buffers: a large result
             // would take a syscall per few KiB. Ask for 4 MiB each way.
