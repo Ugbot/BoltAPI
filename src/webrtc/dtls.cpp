@@ -79,11 +79,15 @@ bool make_self_signed(EVP_PKEY** out_pkey, X509** out_x509) {
     X509_gmtime_adj(X509_get_notAfter(x), 365L * 24 * 3600);  // 1 year
     X509_set_pubkey(x, pkey);
 
-    X509_NAME* name = X509_get_subject_name(x);
+    // A fresh name, set on the cert by copy: X509_get_subject_name is const from OpenSSL 4.
+    X509_NAME* name = X509_NAME_new();
+    if (name == nullptr) { X509_free(x); EVP_PKEY_free(pkey); return false; }
     X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
                                reinterpret_cast<const unsigned char*>("BoltAPI-WebRTC"),
                                -1, -1, 0);
+    X509_set_subject_name(x, name);
     X509_set_issuer_name(x, name);  // self-signed
+    X509_NAME_free(name);
 
     if (!X509_sign(x, pkey, EVP_sha256())) {
         X509_free(x);

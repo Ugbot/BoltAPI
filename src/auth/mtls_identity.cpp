@@ -45,7 +45,7 @@ bool extract(SSL* ssl, Identity* out,
     size_t cursor = 0;
 
     // Subject DN (RFC 2253 one-line shape).
-    X509_NAME* nm = X509_get_subject_name(cert);
+    const X509_NAME* nm = X509_get_subject_name(cert);
     if (nm != nullptr) {
         char dn_buf[256] = {};
         const int dn_len = X509_NAME_get_text_by_NID(nm, NID_commonName, dn_buf, sizeof(dn_buf));

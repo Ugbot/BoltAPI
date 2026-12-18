@@ -125,11 +125,19 @@ inline bool generate_self_signed_p256(X509** out_cert, EVP_PKEY** out_key,
     X509_gmtime_adj(X509_get_notAfter(x), 7L * 24 * 3600);
     X509_set_pubkey(x, pkey);
 
-    X509_NAME* name = X509_get_subject_name(x);
+    // A fresh name, set on the cert by copy: X509_get_subject_name is const from OpenSSL 4.
+    X509_NAME* name = X509_NAME_new();
+    if (name == nullptr) {
+        X509_free(x);
+        EVP_PKEY_free(pkey);
+        return false;
+    }
     X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
                                reinterpret_cast<const unsigned char*>(cn), -1, -1,
                                0);
+    X509_set_subject_name(x, name);
     X509_set_issuer_name(x, name);  // self-signed
+    X509_NAME_free(name);
 
     // Standard leaf-certificate extensions (added BEFORE signing). A bare cert
     // with NO extensions is accepted by aioquic but REJECTED by Chrome's
