@@ -1,11 +1,10 @@
 # Bolt API — working agreement
 
-- Use the @PROJECT_MAP.md to find what we have, and update it as we go.
+- Use `PROJECT_MAP.md` to find what we have, and update it as we go.
 - Bolt API is a high-performance C++20 HTTP framework: a hard fork of FasterAPI's
   proven coroutine HTTP core (`CoroUnifiedServer`), re-homed onto **Bolt**
-  (`extern/bolt`, a git submodule) for all hot-path primitives. We deliberately
-  left behind FasterAPI's fat (Python bridge, PostgreSQL, MCP, WebRTC, HTTP/3,
-  dead duplicate servers).
+  (`extern/bolt`, a git submodule) for all hot-path primitives. FasterAPI's
+  Python bridge and MCP were left out.
 
 ## Engineering standard — TigerStyle + HFT
 - **TigerStyle (safety → performance → DX):** assert everywhere (≥2 per non-trivial
@@ -35,7 +34,7 @@ servers start a thread per connection up front: G2CHK-449.
 
 ## Hot paths use Bolt (the point of the fork)
 - Router: dictionary-interned segments + `bolt::SwissTable` static lookup + segment
-  trie with interned ids (flagship — see docs/FASTPATHS.md).
+  trie with interned ids (flagship).
 - Per-request memory: `bolt::Arena`. Cross-thread handoff: `bolt::SPSCChannel`.
   Hashing: `swiss_mix`. Affinity/topology: `bolt::CpuTopology` / `bolt_port.h`.
 
@@ -61,13 +60,5 @@ servers start a thread per connection up front: G2CHK-449.
 
 ## Use the engineering knowledge base
 
-Before any spec, design, research, estimate or new ticket, ask the machine KB:
-`eng_kb.context` on the topic and each component it touches (MCP:
-`panel_submit_task` with `capabilities_required=["eng_kb"]`, then
-`panel_get_execution`; skill `eng-kb`). Cite what it returns (title, status,
-source) or say nothing exists. Decided/implemented records are constraints;
-going against one is an explicit, argued choice. Brief subagents the same way.
-After landing work or writing a design/research doc, commit it where the KB
-reads it (docs/research, docs/plans, docs/decisions, module CLAUDE.md) and
-trigger `eng_kb.ingest`. If the KB is disabled or unreachable, say so and fall
-back to the repo's docs and the tracker.
+Before a spec, design, estimate or ticket, ask `eng_kb.context` (skill `eng-kb`) and cite it. Decided records are constraints.
+After writing a doc, commit it and trigger `eng_kb.ingest`. KB down: say so and use the repo docs and the tracker.
