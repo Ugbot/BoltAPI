@@ -48,7 +48,7 @@ int main() {
 | Dictionary router | ✅ | interned segments + `bolt::SwissTable` static lookup + param/wildcard trie |
 | Middleware | ✅ | chained onion, sync + `co_await` async |
 | JSON | ✅ | Bolt **fionn** (`req.json()` / `res.json()`); no simdjson |
-| TLS | ✅ | OpenSSL 3.x; ALPN negotiation |
+| TLS | ✅ | OpenSSL 3 or 4; ALPN negotiation |
 | gzip / CORS | ✅ | opt-in middleware |
 | Static files | ✅ | dev/demo helper with traversal guard |
 
@@ -56,7 +56,7 @@ Crypto (OpenSSL) is the only non-Bolt runtime dependency.
 
 ## Build
 
-Requires CMake ≥ 3.21, a C++20 compiler, OpenSSL 3.x, and the Bolt submodule.
+Requires CMake ≥ 3.21, a C++20 compiler, OpenSSL 3 or 4, and the Bolt submodule.
 **Windows uses MSVC / clang-cl — never MinGW.**
 
 ```sh

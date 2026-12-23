@@ -50,4 +50,4 @@ maintained release branches, so please verify against `main` before reporting.
   you have accounted for that.
 - Bounded, fixed-capacity structures are used deliberately throughout; parsers
   are written to *skip or reject* input past a cap rather than grow.
-- TLS/DTLS and all crypto primitives come from OpenSSL 3.x. Keep it current.
+- TLS/DTLS and all crypto primitives come from OpenSSL 3 or 4. Keep it current.

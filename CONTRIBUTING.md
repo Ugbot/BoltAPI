@@ -5,7 +5,7 @@ working agreement in `CLAUDE.md` and any applicable project instructions.
 
 ## Getting set up
 
-Bolt API needs CMake ≥ 3.21, a C++20 compiler, OpenSSL 3.x, and the
+Bolt API needs CMake ≥ 3.21, a C++20 compiler, OpenSSL 3 or 4, and the
 [Bolt](https://github.com/Ugbot/bolt) submodule.
 
 ```sh
