@@ -38,10 +38,13 @@ X509* make_self_signed_cert(EVP_PKEY** out_key) noexcept {
     X509_gmtime_adj(X509_getm_notBefore(x), 0);
     X509_gmtime_adj(X509_getm_notAfter(x), 60 * 60);
     X509_set_pubkey(x, pkey);
-    X509_NAME* name = X509_get_subject_name(x);
+    // A fresh name, set on the cert by copy: X509_get_subject_name is const from OpenSSL 4.
+    X509_NAME* name = X509_NAME_new();
     X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
         reinterpret_cast<const unsigned char*>("test-user"), -1, -1, 0);
+    X509_set_subject_name(x, name);
     X509_set_issuer_name(x, name);
+    X509_NAME_free(name);
     // Add a DNS SAN.
     X509_EXTENSION* ext = X509V3_EXT_conf_nid(
         nullptr, nullptr, NID_subject_alt_name, "DNS:example.com,URI:spiffe://td/sa");
