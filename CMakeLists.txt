@@ -72,7 +72,7 @@ option(BOLTAPI_USE_BOLT_ARENA "Use bolt::Arena for request buffers" OFF) # risk-
 #       unconditionally, because the engine needs libcrypto even for cleartext
 #       (WebSocket accept-key SHA-1, HTTP/2, DTLS/SRTP, QUIC). Gating the find
 #       on the option would not build — so the option is removed and the truth
-#       documented: TLS is not optional in boltapi, OpenSSL 3.x is a hard
+#       documented: TLS is not optional in boltapi, OpenSSL 3 or 4 is a hard
 #       dependency, and boltapi-config.cmake find_dependency()s it accordingly.
 #
 # Passing -DBOLTAPI_ENABLE_TLS=ON (etc.) still configures; CMake merely notes

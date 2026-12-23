@@ -114,7 +114,12 @@ X509* TlsCertGenerator::create_certificate(EVP_PKEY* pkey, const CertGeneratorCo
     X509_set_pubkey(cert, pkey);
 
     // Set subject name
-    X509_NAME* name = X509_get_subject_name(cert);
+    // A fresh name, set on the cert by copy: X509_get_subject_name is const from OpenSSL 4.
+    X509_NAME* name = X509_NAME_new();
+    if (name == nullptr) {
+        X509_free(cert);
+        return nullptr;
+    }
 
     X509_NAME_add_entry_by_txt(name, "C", MBSTRING_ASC,
                                 (unsigned char*)config.country.c_str(), -1, -1, 0);
@@ -124,7 +129,9 @@ X509* TlsCertGenerator::create_certificate(EVP_PKEY* pkey, const CertGeneratorCo
                                 (unsigned char*)config.common_name.c_str(), -1, -1, 0);
 
     // Self-signed: issuer = subject
+    X509_set_subject_name(cert, name);
     X509_set_issuer_name(cert, name);
+    X509_NAME_free(name);
 
     // Sign the certificate
     if (!X509_sign(cert, pkey, EVP_sha256())) {
