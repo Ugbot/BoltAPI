@@ -788,6 +788,7 @@ void Conn::dispatch(Stream& s) noexcept {
     call.authorization = std::string_view(s.auth, s.auth_len);
     call.user_agent = std::string_view(s.agent, s.agent_len);
     call.timeout_ms = s.timeout_ms;
+    call.client_fd = fd_;
     call.body = s.body;
     svc_.handle(call, r);
     if (!s.finished) r.finish(Code::kInternal, "handler returned without a status");

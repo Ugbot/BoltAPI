@@ -251,6 +251,15 @@ public:
         return *this;
     }
 
+    // WebSocket and SSE requests skip the middleware chain: `guard` admits (0)
+    // or refuses (an HTTP status) each one first. Before run/start.
+    App& stream_guard(http::StreamGuard guard) {
+        assert(guard != nullptr);
+        assert(!started_);
+        stream_guard_ = std::move(guard);
+        return *this;
+    }
+
     // -----------------------------------------------------------------------
     // Static file serving (demo / dev convenience).
     //
@@ -479,6 +488,12 @@ public:
     // Introspection.
     std::size_t route_count() const noexcept { return routes_.size(); }
     std::size_t middleware_count() const noexcept { return middleware_.size(); }
+    // Every registered route in order, then WebSocket ("WS") and SSE ("SSE") paths.
+    template <class F> void for_each_route(F&& f) const {
+        for (const RouteEntry& r : routes_) f(method_name(r.method), std::string_view(r.path));
+        for (const WsReg& w : ws_handlers_) f(std::string_view("WS"), std::string_view(w.path));
+        for (const SseReg& s : sse_handlers_) f(std::string_view("SSE"), std::string_view(s.path));
+    }
 
 private:
     // One registered route. Exactly one of sync/async is populated.
@@ -728,6 +743,7 @@ private:
     struct SseReg { std::string path; http::CoroSSEHandler   handler; };
     std::vector<WsReg>  ws_handlers_;
     std::vector<SseReg> sse_handlers_;
+    http::StreamGuard   stream_guard_;
 
     // WebRTC (additive; Phase 1). Config + per-label data-channel handlers.
     struct DcReg { std::string label; DataChannelHandler handler; };

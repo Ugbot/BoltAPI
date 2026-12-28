@@ -879,6 +879,14 @@ std::mutex g_sse_tls_mu;
 std::unordered_map<int, net::CoroTlsSocket*> g_sse_tls;  // live SSE-over-TLS connections
 }  // namespace
 
+// The answer to a stream the guard refused; the connection closes after it.
+static std::string stream_refusal(int status) {
+    assert(status >= 400 && status < 600);
+    const char* reason = status == 401 ? "Unauthorized" : status == 403 ? "Forbidden" : "Refused";
+    return "HTTP/1.1 " + std::to_string(status) + " " + reason +
+           (status == 401 ? "\r\nWWW-Authenticate: Bearer" : "") + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+}
+
 void SSEWriter::register_tls(int fd, net::CoroTlsSocket* tls) noexcept {
     assert(fd >= 0 && tls != nullptr);
     std::lock_guard<std::mutex> lk(g_sse_tls_mu);
@@ -1780,6 +1788,12 @@ core::coro_task<void> CoroUnifiedServer::handle_http1_connection(
                 // Check if we have a handler for this path
                 WebSocketHandler* ws_handler = get_websocket_handler(std::string(req.path));
                 if (ws_handler) {
+                    if (const int refused = stream_guard_ ? stream_guard_(req) : 0; refused != 0) {
+                        const std::string no = stream_refusal(refused);
+                        (void)co_await conn_write_all(io, fd, tls, no.data(), no.size());
+                        io.async_close(fd);
+                        co_return;
+                    }
                     // Valid WebSocket upgrade - compute accept key and send 101
                     std::string accept_key = websocket::HandshakeUtils::compute_accept_key(ws_key);
 
@@ -1839,6 +1853,12 @@ core::coro_task<void> CoroUnifiedServer::handle_http1_connection(
         if (sse_handler && (accept_value.empty() ||
             accept_value.find("text/event-stream") != std::string_view::npos)) {
             {
+                if (const int refused = stream_guard_ ? stream_guard_(req) : 0; refused != 0) {
+                    const std::string no = stream_refusal(refused);
+                    (void)co_await conn_write_all(io, fd, tls, no.data(), no.size());
+                    io.async_close(fd);
+                    co_return;
+                }
                 // Send SSE headers (include CORS for cross-origin EventSource)
                 const char* sse_headers =
                     "HTTP/1.1 200 OK\r\n"

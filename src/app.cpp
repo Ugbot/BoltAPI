@@ -239,6 +239,7 @@ void App::build_dispatch() {
     for (const SseReg& s : sse_handlers_) {
         server_->add_sse_handler(s.path, s.handler);
     }
+    if (stream_guard_) server_->set_stream_guard(stream_guard_);
 
     // The single dispatch handler. Captures `this`; App outlives the server
     // (server_ is owned by App and stopped in stop()/dtor). The body lives in
@@ -301,7 +302,7 @@ http::dispatch_task<http::CoroHttpResponse> App::dispatch_coro_(
         co_return cresp;
     }
 
-    Request  req(creq, mr.params, mr.param_count);
+    Request  req(creq, mr.params, mr.param_count, routes_[idx].path);
     Response res(cresp);
 
     // Drive the middleware onion with a borrowed handle (no shared_ptr, no fold
