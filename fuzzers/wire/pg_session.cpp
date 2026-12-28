@@ -15,7 +15,7 @@ class PasswordAuth final : public pg::IAuthenticator {
 public:
     bool requires_password() const noexcept override { return true; }
     bool authenticate(std::string_view user, std::string_view,
-                      std::string_view password) noexcept override {
+                      std::string_view password, bolt::api::proto::Identity*) noexcept override {
         return user.size() < 64 && password == "pw";
     }
 };

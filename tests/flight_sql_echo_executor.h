@@ -294,7 +294,7 @@ class TokenAuth final : public fs::IAuthenticator {
 public:
     explicit TokenAuth(std::string token) : token_(std::move(token)) {}
     bool authenticate(std::string_view scheme, std::string_view,
-                      std::string_view credentials) noexcept override {
+                      std::string_view credentials, bolt::api::proto::Identity*) noexcept override {
         if (token_.empty()) return true;
         return (scheme == "bearer" || scheme == "basic") && credentials == token_;
     }

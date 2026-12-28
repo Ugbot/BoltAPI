@@ -386,7 +386,7 @@ private:
 
     // ---- RPCs --------------------------------------------------------------
     void dispatch(Stream& s) noexcept;
-    bool authorized(const Stream& s) noexcept;
+    bool authorized(const Stream& s, Identity* who) noexcept;
     bool command_from_descriptor(Stream& s, std::string_view msg,
                                  std::string_view* any) noexcept;
     bool produce(Stream& s, std::string_view any_bytes, bool from_ticket,
@@ -772,7 +772,8 @@ bool Conn::send_message(Stream& s, std::string_view payload) noexcept {
 // ---------------------------------------------------------------------------
 // RPCs.
 // ---------------------------------------------------------------------------
-bool Conn::authorized(const Stream& s) noexcept {
+bool Conn::authorized(const Stream& s, Identity* who) noexcept {
+    assert(who != nullptr && who->empty());
     const std::string_view h(s.auth, s.auth_len);
     auto ieq_prefix = [&](std::string_view pfx) {
         if (h.size() < pfx.size()) return false;
@@ -784,7 +785,7 @@ bool Conn::authorized(const Stream& s) noexcept {
         return true;
     };
     if (ieq_prefix("bearer ")) {
-        return auth_.authenticate("bearer", {}, h.substr(7));
+        return auth_.authenticate("bearer", {}, h.substr(7), who);
     }
     if (ieq_prefix("basic ")) {
         char dec[kAuthCap];
@@ -793,21 +794,24 @@ bool Conn::authorized(const Stream& s) noexcept {
         const std::string_view up(dec, n);
         const std::size_t colon = up.find(':');
         if (colon == std::string_view::npos) return false;
-        return auth_.authenticate("basic", up.substr(0, colon), up.substr(colon + 1));
+        return auth_.authenticate("basic", up.substr(0, colon), up.substr(colon + 1), who);
     }
-    return auth_.authenticate("none", {}, {});
+    return auth_.authenticate("none", {}, {}, who);
 }
 
 void Conn::dispatch(Stream& s) noexcept {
     assert(s.in_use);
     if (s.reset) return;
     exec_.request_timeout(s.timeout_ms);
-    if (!authorized(s)) {
+    Identity who;
+    exec_.signed_in(who);
+    if (!authorized(s, &who)) {
         respond_error(s, GrpcCode::kUnauthenticated,
                       "authentication required: send an authorization header "
                       "(Bearer <token> or Basic <user:password>)");
         return;
     }
+    exec_.signed_in(who);
     if (s.overflow) {
         respond_error(s, GrpcCode::kResourceExhausted,
                       s.method == Method::kDoPut

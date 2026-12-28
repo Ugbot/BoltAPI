@@ -265,3 +265,11 @@ not referenced from the root build.
   exact-capacity success; current protocol behavior remains the landed version.
 - Public contribution/security/attribution documents recover useful material
   from the historical docs branch without importing old CI/status claims.
+
+### Who signed in, on every wire protocol (2026-12-28, G2LAUNCH-331)
+
+- `include/boltapi/proto/identity.h`: `Identity`, 512 opaque bytes the host's `authenticate()` fills and the executor's
+  `signed_in()` receives. Postgres: once per connection. Flight SQL: every RPC. Neo4j Bolt: every LOGON. Always
+  cleared first, so a worker never carries one client's identity to the next.
+- Neo4j Bolt: RESET no longer reaches READY before HELLO / LOGON succeeded, and LOGOFF needs READY.
+- Tests: `BoltSignIn` (`tests/neo4j_bolt_wire_test.cpp`), `PgWireSignIn` (`tests/pg_wire_test.cpp`).

@@ -125,7 +125,8 @@ class PgClient {
 public:
     ~PgClient() { if (fd_ >= 0) bolt::api::net::sys::close_socket(fd_); }
 
-    bool connect(std::uint16_t port) {
+    // With a password, answers the cleartext challenge.
+    bool connect(std::uint16_t port, const std::string& user = "t", const std::string& password = "") {
         bolt::api::net::sys::startup();
         fd_ = static_cast<int>(::socket(AF_INET, SOCK_STREAM, 0));
         sockaddr_in a{};
@@ -137,11 +138,18 @@ public:
         (void)::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
         std::string body;
         put32(body, 196608);
-        body += std::string("user\0t\0\0", 8);
+        body += cstr("user") + cstr(user) + std::string(1, '\0');
         std::string pkt;
         put32(pkt, static_cast<std::int32_t>(body.size() + 4));
         pkt += body;
         if (!send_raw(pkt)) return false;
+        if (!password.empty()) {
+            std::uint8_t challenge[9];
+            if (!recv_raw(challenge, sizeof(challenge)) || challenge[0] != 'R') return false;
+            std::string answer(1, 'p');
+            put32(answer, static_cast<std::int32_t>(password.size() + 5));
+            if (!send_raw(answer + cstr(password))) return false;
+        }
         return !read_until_ready().empty();
     }
 
@@ -1099,4 +1107,91 @@ TEST_F(PgWire, ParamsPastBudgetNameTheKnob) {
     ASSERT_EQ(PgClient::types(r), "EZ");
     EXPECT_EQ(PgClient::sqlstate(r[0]), "54000");
     EXPECT_TRUE(names(r[0], "pgwire_max_params"));
+}
+
+// ---------------------------------------------------------------------------
+// Who signed in reaches the executor.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct UserId { std::uint32_t id; };
+
+// User "u<N>" with password "p<N>"; the identity is N.
+class UserAuth final : public pg::IAuthenticator {
+public:
+    bool requires_password() const noexcept override { return true; }
+    bool authenticate(std::string_view user, std::string_view, std::string_view password,
+                      bolt::api::proto::Identity* who) noexcept override {
+        if (user.size() < 2 || password.size() < 2 || user.substr(1) != password.substr(1)) return false;
+        who->set(UserId{static_cast<std::uint32_t>(std::atoi(std::string(user.substr(1)).c_str()))});
+        return true;
+    }
+};
+
+// One row, one column: the identity of whoever asks. Counts what it is told.
+class WhoExecutor final : public pg::IQueryExecutor {
+public:
+    void signed_in(const bolt::api::proto::Identity& who) noexcept override {
+        UserId u{0};
+        name_ = who.get(&u) ? "u" + std::to_string(u.id) : "nobody";
+        if (who.empty()) ++resets_;
+    }
+    bool execute(std::string_view, pg::FieldDesc* f, std::uint32_t, std::uint32_t& n, pg::QueryFailure&) noexcept override {
+        f[0].name = "who";
+        f[0].type_oid = pg::oid::kText;
+        n = 1;
+        cell_ = name_ + "/" + std::to_string(resets_);
+        return true;
+    }
+    bool row(std::uint32_t i, std::string_view* v, bool* null, std::uint32_t) noexcept override {
+        if (i != 0) return false;
+        v[0] = cell_;
+        null[0] = false;
+        return true;
+    }
+    std::uint32_t row_count() const noexcept override { return 1; }
+    void command_tag(char* out, std::size_t cap) const noexcept override { std::snprintf(out, cap, "SELECT 1"); }
+private:
+    std::string   name_ = "never told";
+    std::string   cell_;
+    std::uint32_t resets_ = 0;
+};
+
+class WhoFactory final : public pg::IExecutorFactory {
+public:
+    pg::IQueryExecutor* create() noexcept override { return new WhoExecutor(); }
+    void destroy(pg::IQueryExecutor* e) noexcept override { delete e; }
+};
+
+}  // namespace
+
+TEST(PgWireSignIn, IdentityReachesTheExecutorPerConnection) {
+    WhoFactory factory;
+    UserAuth auth;
+    pg::Config cfg;
+    cfg.port = 0;
+    cfg.max_connections = 1;   // every connection shares one executor
+    cfg.accept_poll_ms = 20;
+    pg::Protocol proto(cfg, factory, &auth);
+    ASSERT_FALSE(proto.start_background().is_err());
+    std::uint32_t seed = 20261228;
+    std::uint32_t opened = 0;
+    for (int round = 0; round < 8; ++round) {
+        seed = seed * 1103515245u + 12345u;
+        const std::string id = std::to_string(1u + (seed >> 16) % 1000u);
+        {
+            PgClient bad;
+            EXPECT_FALSE(bad.connect(proto.local_port(), "u" + id, "p" + id + "9"));
+            ++opened;
+        }
+        PgClient c;
+        ASSERT_TRUE(c.connect(proto.local_port(), "u" + id, "p" + id));
+        ++opened;
+        c.msg('Q', std::string("select who\0", 11));
+        const auto r = c.roundtrip();
+        ASSERT_EQ(PgClient::types(r), "TDCZ");
+        // Told "nobody" once per connection, the refused ones included.
+        EXPECT_EQ(PgClient::col0(r[1]), "u" + id + "/" + std::to_string(opened));
+    }
+    proto.stop();
 }

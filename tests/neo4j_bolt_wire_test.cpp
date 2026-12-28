@@ -725,3 +725,146 @@ TEST_F(BoltServerFixture, ColumnsPastBudgetNameTheKnob) {
               std::string::npos);
     (void)bolt::limits_set(&t, i, was, nullptr, 0);
 }
+
+// ---------------------------------------------------------------------------
+// Who signed in reaches the executor, and nothing gets past sign-in.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct UserId { std::uint32_t id; };
+
+// User "u<N>" with password "p<N>"; the identity is N.
+class UserAuth final : public nb::IAuthenticator {
+public:
+    bool authenticate(std::string_view scheme, std::string_view principal, std::string_view credentials,
+                      bolt::api::proto::Identity* who) noexcept override {
+        if (scheme != "basic" || principal.size() < 2 || principal.substr(1) != credentials.substr(1)) return false;
+        who->set(UserId{static_cast<std::uint32_t>(std::atoi(std::string(credentials.substr(1)).c_str()))});
+        return true;
+    }
+};
+
+// Answers one column named after the identity it was given.
+class WhoExecutor final : public nb::IQueryExecutor {
+public:
+    void signed_in(const bolt::api::proto::Identity& who) noexcept override {
+        UserId u{0};
+        name_ = who.get(&u) ? "u" + std::to_string(u.id) : "nobody";
+    }
+    bool begin_query(std::string_view, const ps::PackValue&, std::string_view* out_fields, std::uint32_t,
+                     std::uint32_t& n, nb::QueryFailure&) noexcept override {
+        out_fields[0] = name_;
+        n = 1;
+        return true;
+    }
+    bool pull(std::int64_t, nb::IRecordSink&, bool& more, nb::QueryFailure&) noexcept override { more = false; return true; }
+    void discard() noexcept override {}
+private:
+    std::string name_ = "never told";
+};
+
+class WhoFactory final : public nb::IExecutorFactory {
+public:
+    nb::IQueryExecutor* create() noexcept override { return new WhoExecutor(); }
+    void destroy(nb::IQueryExecutor* e) noexcept override { delete e; }
+};
+
+class BoltSignIn : public ::testing::Test {
+protected:
+    void SetUp() override {
+        nb::Config cfg;
+        cfg.bind.host = "127.0.0.1";
+        cfg.bind.port = 0;
+        cfg.max_connections = 1;   // every connection shares one executor
+        cfg.accept_poll_ms = 25;
+        cfg.idle_timeout_ms = 5000;
+        proto_ = std::make_unique<nb::Neo4jBoltProtocol>(cfg, factory_, &auth_);
+        ASSERT_TRUE(proto_->start_background().is_ok());
+    }
+    void TearDown() override { proto_->stop(); }
+
+    void open(WireClient& c) {
+        ASSERT_TRUE(c.connect(proto_->local_port()));
+        const std::uint8_t v54[16] = {0x00, 0x00, 0x04, 0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        ASSERT_TRUE(c.handshake(v54).has_logon());
+        Msg hello;
+        (void)hello.w.begin_struct(static_cast<std::uint8_t>(nb::Signature::Hello), 1);
+        (void)hello.w.begin_dict(0);
+        ASSERT_EQ(ask(c, hello), nb::Signature::Success);
+    }
+    nb::Signature ask(WireClient& c, Msg& m) {
+        EXPECT_TRUE(m.send(c));
+        EXPECT_TRUE(reply_.read(c));
+        return reply_.signature();
+    }
+    nb::Signature plain(WireClient& c, nb::Signature sig) {
+        Msg m;
+        (void)m.w.begin_struct(static_cast<std::uint8_t>(sig), 0);
+        return ask(c, m);
+    }
+    nb::Signature logon(WireClient& c, const std::string& user, const std::string& password) {
+        Msg m;
+        (void)m.w.begin_struct(static_cast<std::uint8_t>(nb::Signature::Logon), 1);
+        (void)m.w.begin_dict(3);
+        (void)m.w.put_string("scheme");      (void)m.w.put_string("basic");
+        (void)m.w.put_string("principal");   (void)m.w.put_string(user);
+        (void)m.w.put_string("credentials"); (void)m.w.put_string(password);
+        return ask(c, m);
+    }
+    // The column a statement answers with, or "" when it is refused.
+    std::string whoami(WireClient& c) {
+        Msg run;
+        (void)run.w.begin_struct(static_cast<std::uint8_t>(nb::Signature::Run), 3);
+        (void)run.w.put_string("RETURN 1");
+        (void)run.w.begin_dict(0);
+        (void)run.w.begin_dict(0);
+        if (ask(c, run) != nb::Signature::Success) return "";
+        const ps::PackValue* fields = reply_.v.items[0].find("fields");
+        const std::string who(fields->items[0].str());
+        Msg pull;
+        (void)pull.w.begin_struct(static_cast<std::uint8_t>(nb::Signature::Pull), 1);
+        (void)pull.w.begin_dict(0);
+        EXPECT_EQ(ask(c, pull), nb::Signature::Success);
+        return who;
+    }
+
+    WhoFactory factory_;
+    UserAuth   auth_;
+    Reply      reply_;
+    std::unique_ptr<nb::Neo4jBoltProtocol> proto_;
+};
+
+}  // namespace
+
+TEST_F(BoltSignIn, ResetDoesNotGetPastSignIn) {
+    WireClient c;
+    open(c);
+    EXPECT_EQ(plain(c, nb::Signature::Reset), nb::Signature::Success);
+    EXPECT_EQ(whoami(c), "");                      // no LOGON at all
+    EXPECT_EQ(plain(c, nb::Signature::Reset), nb::Signature::Success);
+    EXPECT_EQ(logon(c, "u7", "p8"), nb::Signature::Failure);
+    EXPECT_EQ(plain(c, nb::Signature::Reset), nb::Signature::Success);
+    EXPECT_EQ(whoami(c), "");                      // a refused LOGON
+    EXPECT_EQ(plain(c, nb::Signature::Reset), nb::Signature::Success);
+    EXPECT_EQ(logon(c, "u7", "p7"), nb::Signature::Success);
+    EXPECT_EQ(whoami(c), "u7");
+}
+
+TEST_F(BoltSignIn, IdentityFollowsLogonLogoffAndConnection) {
+    std::uint32_t seed = 20261228;
+    for (int round = 0; round < 8; ++round) {
+        WireClient c;
+        open(c);
+        EXPECT_EQ(whoami(c), "") << "the previous connection's caller must be gone";
+        EXPECT_EQ(plain(c, nb::Signature::Reset), nb::Signature::Success);
+        for (int k = 0; k < 3; ++k) {
+            seed = seed * 1103515245u + 12345u;
+            const std::string id = std::to_string(1u + (seed >> 16) % 1000u);
+            ASSERT_EQ(logon(c, "u" + id, "p" + id), nb::Signature::Success);
+            EXPECT_EQ(whoami(c), "u" + id);
+            ASSERT_EQ(plain(c, nb::Signature::Logoff), nb::Signature::Success);
+            EXPECT_EQ(whoami(c), "");
+            ASSERT_EQ(plain(c, nb::Signature::Reset), nb::Signature::Success);
+        }
+    }
+}
