@@ -281,6 +281,9 @@ using WebSocketHandler = std::function<void(WebSocketConnection&)>;
 using CoroSSEHandler = std::function<core::coro_task<void>(
     net::IODispatcher& io, int fd, const CoroHttpRequest& req)>;
 
+/** 0, or the HTTP status a WebSocket / SSE request is refused with. */
+using StreamGuard = std::function<int(const CoroHttpRequest&)>;
+
 /**
  * SSE Writer helper for coroutine handlers
  *
@@ -550,6 +553,13 @@ public:
     static CoroSSEHandler* get_sse_handler(const std::string& path);
 
     /**
+     * WebSocket upgrades and SSE streams never pass the middleware chain. The
+     * guard sees each one before any byte is answered: 0 lets it through, any
+     * other value is the HTTP status it is refused with. Set before start().
+     */
+    void set_stream_guard(StreamGuard guard) { stream_guard_ = std::move(guard); }
+
+    /**
      * Start the server (blocking)
      */
     int start();
@@ -753,6 +763,7 @@ private:
     static void signal_handler(int signum);
 
     // Pure C++ WebSocket handlers (path → handler mapping)
+    StreamGuard stream_guard_;
     static std::unordered_map<std::string, WebSocketHandler> s_websocket_handlers_;
 
     // Pure C++ SSE handlers (path → handler mapping)

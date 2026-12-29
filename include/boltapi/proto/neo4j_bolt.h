@@ -34,6 +34,7 @@
 
 #pragma once
 
+#include "boltapi/proto/identity.h"
 #include "boltapi/proto/packstream.h"
 #include "boltapi/protocol.h"
 #include "boltapi/transport.h"
@@ -176,6 +177,11 @@ public:
     };
     virtual void statement_context(const StatementContext& ctx) noexcept { (void)ctx; }
 
+    // Who the host's authenticator named. Empty when a connection (Flight: an
+    // RPC) starts and after a sign-out, so one caller's identity never reaches
+    // the next; delivered again on success, before any statement of theirs.
+    virtual void signed_in(const Identity& who) noexcept { (void)who; }
+
     // Stream at most `n` records into `sink` (kPullAll = every remaining one).
     // Set out_has_more when records remain. Return false + out_failure on error.
     virtual bool pull(std::int64_t n, IRecordSink& sink, bool& out_has_more,
@@ -235,9 +241,10 @@ class IAuthenticator {
 public:
     virtual ~IAuthenticator() = default;
     // `scheme` is "none" or "basic"; principal/credentials are empty for "none".
+    // On success `who` (arrives empty) is what the executor's signed_in() gets.
     virtual bool authenticate(std::string_view scheme,
                               std::string_view principal,
-                              std::string_view credentials) noexcept = 0;
+                              std::string_view credentials, Identity* who) noexcept = 0;
 
 protected:
     IAuthenticator() = default;
@@ -245,7 +252,7 @@ protected:
 
 class AcceptAnyAuthenticator final : public IAuthenticator {
 public:
-    bool authenticate(std::string_view, std::string_view, std::string_view) noexcept override {
+    bool authenticate(std::string_view, std::string_view, std::string_view, Identity*) noexcept override {
         return true;
     }
 };

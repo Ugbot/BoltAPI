@@ -332,6 +332,7 @@ void Protocol::serve_connection(int fd, IQueryExecutor& exec, std::uint16_t work
     assert(fd >= 0);
     assert(in.size() >= kMaxStartupPacket && out.size() >= 16);
     exec.connection_opened(fd);
+    exec.signed_in(Identity{});
     {
         (void)conn_seq_.fetch_add(1, std::memory_order_relaxed);
         ext.reset();
@@ -409,9 +410,10 @@ void Protocol::serve_connection(int fd, IQueryExecutor& exec, std::uint16_t work
 
         if (ready) {
             IAuthenticator& a = (auth_ != nullptr) ? *auth_ : default_auth_;
+            Identity who;
             bool authed = false;
             if (!a.requires_password()) {
-                authed = a.authenticate(params.user, params.database, "");
+                authed = a.authenticate(params.user, params.database, "", &who);
             } else {
                 w.begin('R');
                 w.put_i32(3);   // AuthenticationCleartextPassword
@@ -429,7 +431,7 @@ void Protocol::serve_connection(int fd, IQueryExecutor& exec, std::uint16_t work
                                 std::string_view pw(
                                     reinterpret_cast<const char*>(in.data()),
                                     n > 0 && in[n - 1] == 0 ? n - 1 : n);
-                                authed = a.authenticate(params.user, params.database, pw);
+                                authed = a.authenticate(params.user, params.database, pw, &who);
                             }
                         }
                     }
@@ -440,6 +442,7 @@ void Protocol::serve_connection(int fd, IQueryExecutor& exec, std::uint16_t work
                           "password authentication failed (or the user/"
                           "credentials were refused)");
             } else {
+                exec.signed_in(who);
                 w.begin('R');
                 w.put_i32(0);   // AuthenticationOk
                 if (w.finish()) (void)w.send(fd);

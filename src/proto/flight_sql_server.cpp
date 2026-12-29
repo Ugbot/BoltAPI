@@ -278,6 +278,7 @@ private:
             return r <= 0 ? -1 : r;
         }
         const int cap = n > 0x40000000u ? 0x40000000 : static_cast<int>(n);
+        ERR_clear_error();  // SSL_get_error reads the thread's queue: another connection's error must not be in it
         const int r = SSL_read(ssl_, p, cap);
         if (r > 0) { tls_retries_ = 0; return r; }
         const int e = SSL_get_error(ssl_, r);
@@ -298,6 +299,7 @@ private:
                 w = net::sys::send_bytes(fd_, p + sent, n - sent);
             } else {
                 const std::size_t left = n - sent;
+                ERR_clear_error();
                 const int r = SSL_write(ssl_, p + sent,
                                         left > 0x40000000u ? 0x40000000 : static_cast<int>(left));
                 const int e = r > 0 ? SSL_ERROR_NONE : SSL_get_error(ssl_, r);
@@ -386,7 +388,7 @@ private:
 
     // ---- RPCs --------------------------------------------------------------
     void dispatch(Stream& s) noexcept;
-    bool authorized(const Stream& s) noexcept;
+    bool authorized(const Stream& s, Identity* who) noexcept;
     bool command_from_descriptor(Stream& s, std::string_view msg,
                                  std::string_view* any) noexcept;
     bool produce(Stream& s, std::string_view any_bytes, bool from_ticket,
@@ -772,7 +774,8 @@ bool Conn::send_message(Stream& s, std::string_view payload) noexcept {
 // ---------------------------------------------------------------------------
 // RPCs.
 // ---------------------------------------------------------------------------
-bool Conn::authorized(const Stream& s) noexcept {
+bool Conn::authorized(const Stream& s, Identity* who) noexcept {
+    assert(who != nullptr && who->empty());
     const std::string_view h(s.auth, s.auth_len);
     auto ieq_prefix = [&](std::string_view pfx) {
         if (h.size() < pfx.size()) return false;
@@ -784,7 +787,7 @@ bool Conn::authorized(const Stream& s) noexcept {
         return true;
     };
     if (ieq_prefix("bearer ")) {
-        return auth_.authenticate("bearer", {}, h.substr(7));
+        return auth_.authenticate("bearer", {}, h.substr(7), who);
     }
     if (ieq_prefix("basic ")) {
         char dec[kAuthCap];
@@ -793,21 +796,24 @@ bool Conn::authorized(const Stream& s) noexcept {
         const std::string_view up(dec, n);
         const std::size_t colon = up.find(':');
         if (colon == std::string_view::npos) return false;
-        return auth_.authenticate("basic", up.substr(0, colon), up.substr(colon + 1));
+        return auth_.authenticate("basic", up.substr(0, colon), up.substr(colon + 1), who);
     }
-    return auth_.authenticate("none", {}, {});
+    return auth_.authenticate("none", {}, {}, who);
 }
 
 void Conn::dispatch(Stream& s) noexcept {
     assert(s.in_use);
     if (s.reset) return;
     exec_.request_timeout(s.timeout_ms);
-    if (!authorized(s)) {
+    Identity who;
+    exec_.signed_in(who);
+    if (!authorized(s, &who)) {
         respond_error(s, GrpcCode::kUnauthenticated,
                       "authentication required: send an authorization header "
                       "(Bearer <token> or Basic <user:password>)");
         return;
     }
+    exec_.signed_in(who);
     if (s.overflow) {
         respond_error(s, GrpcCode::kResourceExhausted,
                       s.method == Method::kDoPut
@@ -1252,6 +1258,7 @@ SSL* tls_accept(SSL_CTX* ctx, int fd, int timeout_ms) noexcept {
     (void)::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
     SSL* ssl = SSL_new(ctx);
     if (ssl == nullptr) return nullptr;
+    ERR_clear_error();
     if (SSL_set_fd(ssl, fd) != 1 || SSL_accept(ssl) != 1) {
         SSL_free(ssl);
         return nullptr;

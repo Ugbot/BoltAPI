@@ -86,6 +86,7 @@
 // Compiled ONLY under BOLTAPI_WITH_FLIGHT_SQL (default OFF).
 #pragma once
 
+#include "boltapi/proto/identity.h"
 #include "boltapi/core/result.h"
 
 #include <atomic>
@@ -111,6 +112,7 @@ enum class GrpcCode : std::uint8_t {
     kInvalidArgument = 3,
     kDeadlineExceeded = 4,
     kNotFound = 5,
+    kPermissionDenied = 7,
     kResourceExhausted = 8,
     kCancelled = 1,
     kUnimplemented = 12,
@@ -174,6 +176,10 @@ public:
 
     // A new connection starts on this executor: `fd` is its socket.
     virtual void connection_opened(int fd) noexcept { (void)fd; }
+    // Who the host's authenticator named. Empty when a connection (Flight: an
+    // RPC) starts and after a sign-out, so one caller's identity never reaches
+    // the next; delivered again on success, before any statement of theirs.
+    virtual void signed_in(const Identity& who) noexcept { (void)who; }
     // The RPC about to run asked for this deadline (grpc-timeout); 0 = none.
     virtual void request_timeout(std::uint64_t timeout_ms) noexcept { (void)timeout_ms; }
 
@@ -259,18 +265,19 @@ public:
 // Called once per RPC with the request's `authorization` header, split into
 // `scheme` ("basic", "bearer", or "none" when absent/unrecognised). For
 // basic, `principal`/`credentials` are the decoded user and password; for
-// bearer, `credentials` is the token. Return false -> UNAUTHENTICATED.
+// bearer, `credentials` is the token. Return false -> UNAUTHENTICATED. On
+// success `who` (arrives empty) is what the executor's signed_in() gets.
 class IAuthenticator {
 public:
     virtual ~IAuthenticator() = default;
     virtual bool authenticate(std::string_view scheme, std::string_view principal,
-                              std::string_view credentials) noexcept = 0;
+                              std::string_view credentials, Identity* who) noexcept = 0;
 };
 
 class AllowAllAuthenticator final : public IAuthenticator {
 public:
     bool authenticate(std::string_view, std::string_view,
-                      std::string_view) noexcept override {
+                      std::string_view, Identity*) noexcept override {
         return true;
     }
 };

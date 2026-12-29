@@ -30,6 +30,15 @@ std::unique_ptr<TlsSocket> TlsSocket::accept(
     return socket;
 }
 
+std::unique_ptr<TlsSocket> TlsSocket::accept_borrowed(int fd, std::shared_ptr<TlsContext> context) {
+    assert(fd >= 0);
+    assert(context != nullptr);
+    auto socket = std::unique_ptr<TlsSocket>(new TlsSocket(TcpSocket(fd), std::move(context), true));
+    socket->disown_fd();
+    if (!socket->init_ssl(true, "")) return nullptr;
+    return socket;
+}
+
 std::unique_ptr<TlsSocket> TlsSocket::connect(
     TcpSocket&& tcp_socket,
     std::shared_ptr<TlsContext> context,
@@ -62,10 +71,12 @@ TlsSocket::~TlsSocket() {
         SSL_free(ssl_);
         // BIOs are freed by SSL_free
     }
+    if (!owns_fd_) (void)tcp_socket_.release();
 }
 
 TlsSocket::TlsSocket(TlsSocket&& other) noexcept
     : tcp_socket_(std::move(other.tcp_socket_))
+    , owns_fd_(other.owns_fd_)
     , context_(std::move(other.context_))
     , ssl_(other.ssl_)
     , rbio_(other.rbio_)
@@ -85,7 +96,9 @@ TlsSocket& TlsSocket::operator=(TlsSocket&& other) noexcept {
             SSL_free(ssl_);
         }
 
+        if (!owns_fd_) (void)tcp_socket_.release();
         tcp_socket_ = std::move(other.tcp_socket_);
+        owns_fd_ = other.owns_fd_;
         context_ = std::move(other.context_);
         ssl_ = other.ssl_;
         rbio_ = other.rbio_;
@@ -171,6 +184,7 @@ int TlsSocket::handshake() {
 
 int TlsSocket::do_handshake_step() {
     // Try to perform handshake
+    ERR_clear_error();  // SSL_get_error reads the thread's queue: another connection's error must not be in it
     int ret = SSL_do_handshake(ssl_);
 
     if (ret == 1) {
@@ -210,6 +224,7 @@ ssize_t TlsSocket::read(void* buffer, size_t len) {
     }
 
     // Try to read decrypted data
+    ERR_clear_error();
     int ret = SSL_read(ssl_, buffer, len);
 
     if (ret > 0) {
@@ -261,6 +276,7 @@ bool TlsSocket::flush() {
          ++guard) {
         const size_t remaining = write_buffer_.size() - write_offset_;
         const int chunk = static_cast<int>(std::min<size_t>(remaining, kTlsWriteChunk));
+        ERR_clear_error();
         const int encrypted = SSL_write(ssl_, write_buffer_.data() + write_offset_, chunk);
         if (encrypted <= 0) {
             const int ssl_error = SSL_get_error(ssl_, encrypted);

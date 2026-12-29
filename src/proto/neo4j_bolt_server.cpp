@@ -26,6 +26,7 @@
 #include "boltapi/net/tls_context.h"
 #include "socket_wait.h"
 
+#include <openssl/err.h>
 #include <openssl/ssl.h>
 
 #include <cstdio>
@@ -67,6 +68,7 @@ ssize_t conn_read(int fd, void* p, std::size_t n) noexcept {
         const ssize_t r = net::sys::recv_bytes(fd, p, n);
         return r <= 0 ? -1 : r;
     }
+    ERR_clear_error();  // SSL_get_error reads the thread's queue: another connection's error must not be in it
     const int r = SSL_read(t_ssl, p, n > 0x40000000u ? 0x40000000 : static_cast<int>(n));
     if (r > 0) return r;
     const int e = SSL_get_error(t_ssl, r);
@@ -76,6 +78,7 @@ ssize_t conn_read(int fd, void* p, std::size_t n) noexcept {
 ssize_t conn_write(int fd, const void* p, std::size_t n) noexcept {
     if (t_ssl == nullptr) return net::sys::send_bytes(fd, p, n);
     for (std::uint32_t tries = 0; tries < ::bolt::api::kBoltTlsWriteRetries; ++tries) {
+        ERR_clear_error();
         const int w = SSL_write(t_ssl, p, n > 0x40000000u ? 0x40000000 : static_cast<int>(n));
         if (w > 0) return w;
         const int e = SSL_get_error(t_ssl, w);
@@ -98,6 +101,7 @@ SSL* tls_accept(SSL_CTX* ctx, int fd, int timeout_ms) noexcept {
     (void)::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
     SSL* ssl = SSL_new(ctx);
     if (ssl == nullptr) return nullptr;
+    ERR_clear_error();
     if (SSL_set_fd(ssl, fd) != 1 || SSL_accept(ssl) != 1) {
         SSL_free(ssl);
         return nullptr;
@@ -408,7 +412,10 @@ private:
         return sig == Signature::Reset || sig == Signature::Goodbye;
     }
 
+    void accept(const Identity& who) noexcept { authenticated_ = true; exec_.signed_in(who); }
+
     int                      fd_;
+    bool                     authenticated_ = false;
     const Config&            cfg_;
     IQueryExecutor&          exec_;
     IAuthenticator&          auth_;
@@ -524,12 +531,14 @@ bool Connection::on_hello(const PackValue& msg) noexcept {
     // Bolt < 5.1 carries auth in HELLO; 5.1+ defers it to LOGON.
     if (!version_.has_logon() && extra != nullptr && extra->is_dict()) {
         const std::string_view scheme = extra->find_str("scheme");
+        Identity who;
         if (!auth_.authenticate(scheme.empty() ? std::string_view("none") : scheme,
                                 extra->find_str("principal"),
-                                extra->find_str("credentials"))) {
+                                extra->find_str("credentials"), &who)) {
             return send_failure({"Neo.ClientError.Security.Unauthorized",
                                  "authentication failed"});
         }
+        accept(who);
     }
 
     PackWriter w(io_.out_buffer(), io_.out_capacity());
@@ -553,9 +562,11 @@ bool Connection::on_logon(const PackValue& msg) noexcept {
         (extra != nullptr && extra->is_dict()) ? extra->find_str("principal") : std::string_view();
     const std::string_view creds =
         (extra != nullptr && extra->is_dict()) ? extra->find_str("credentials") : std::string_view();
-    if (!auth_.authenticate(scheme.empty() ? std::string_view("none") : scheme, principal, creds)) {
+    Identity who;
+    if (!auth_.authenticate(scheme.empty() ? std::string_view("none") : scheme, principal, creds, &who)) {
         return send_failure({"Neo.ClientError.Security.Unauthorized", "authentication failed"});
     }
+    accept(who);
     state_ = State::Ready;
     return send_success_empty();
 }
@@ -676,6 +687,13 @@ bool Connection::dispatch(const PackValue& msg) noexcept {
             return on_logon(msg);
 
         case Signature::Logoff:
+            if (state_ != State::Ready) {
+                return send_failure({"Neo.ClientError.Request.Invalid",
+                                     "LOGOFF requires a ready connection"});
+            }
+            exec_.discard();
+            authenticated_ = false;
+            exec_.signed_in(Identity{});
             state_ = State::Authentication;
             return send_success_empty();
 
@@ -729,7 +747,8 @@ bool Connection::dispatch(const PackValue& msg) noexcept {
             if (tx_open_) exec_.rollback_tx();
             tx_open_ = false;
             field_count_ = 0;
-            state_ = State::Ready;
+            // Nobody signed in yet: RESET clears a failure, it does not let the client past HELLO / LOGON.
+            state_ = authenticated_ ? State::Ready : State::Authentication;
             return send_success_empty();
 
         case Signature::Telemetry:  // Bolt 5.4+; nothing to record.
@@ -754,6 +773,8 @@ bool Connection::dispatch(const PackValue& msg) noexcept {
 
 void Connection::run() noexcept {
     idle_budget_ms_ = cfg_.idle_timeout_ms;
+    assert(!authenticated_);
+    exec_.signed_in(Identity{});
     if (!do_handshake()) return;
     struct TxGuard {
         Connection* c;

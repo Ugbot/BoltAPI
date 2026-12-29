@@ -68,6 +68,7 @@
 #pragma once
 
 #include "boltapi/net/sys_compat.h"
+#include "boltapi/proto/identity.h"
 #include "boltapi/core/result.h"
 #include "bolt/api/core/stacked_thread.h"
 
@@ -121,6 +122,10 @@ public:
     // A new connection starts on this executor: `fd` is its socket. Executors
     // are per worker, so per-connection state resets here.
     virtual void connection_opened(int fd) noexcept { (void)fd; }
+    // Who the host's authenticator named. Empty when a connection (Flight: an
+    // RPC) starts and after a sign-out, so one caller's identity never reaches
+    // the next; delivered again on success, before any statement of theirs.
+    virtual void signed_in(const Identity& who) noexcept { (void)who; }
 
     // BackendKeyData for this connection; false sends none. A later
     // CancelRequest carrying these two values reaches cancel_request(), on
@@ -208,16 +213,17 @@ public:
     // `user`/`database` come from the StartupMessage parameters; `password`
     // is empty when requires_password() returned false for this connection.
     // Return false to refuse the connection with SQLSTATE 28P01
-    // (invalid_password) / 28000 (invalid_authorization_specification).
+    // (invalid_password) / 28000 (invalid_authorization_specification). On
+    // success `who` (arrives empty) is what the executor's signed_in() gets.
     virtual bool authenticate(std::string_view user, std::string_view database,
-                              std::string_view password) noexcept = 0;
+                              std::string_view password, Identity* who) noexcept = 0;
 };
 
 class TrustAuthenticator final : public IAuthenticator {
 public:
     bool requires_password() const noexcept override { return false; }
     bool authenticate(std::string_view, std::string_view,
-                      std::string_view) noexcept override {
+                      std::string_view, Identity*) noexcept override {
         return true;
     }
 };

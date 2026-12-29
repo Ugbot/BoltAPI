@@ -38,8 +38,9 @@ public:
     // outlive this Request (they do — dispatch keeps them on the stack frame).
     Request(const CoroHttpRequest& req,
             const RouteParam* params,
-            uint32_t param_count) noexcept
-        : req_(req), params_(params), param_count_(param_count) {
+            uint32_t param_count,
+            std::string_view route = {}) noexcept
+        : req_(req), params_(params), route_(route), param_count_(param_count) {
         assert(param_count_ <= kMaxParams);
         assert(params_ != nullptr || param_count_ == 0);
     }
@@ -52,6 +53,9 @@ public:
         assert(!req_.method.empty() || req_.method.empty());  // view is valid either way
         return std::string_view(req_.method);
     }
+
+    // The registered pattern that matched ("/items/{id}"); empty outside an App.
+    std::string_view route() const noexcept { return route_; }
 
     // Full request target as received (may include a '?query'); see path()/query().
     std::string_view target() const noexcept {
@@ -232,6 +236,7 @@ public:
 private:
     const CoroHttpRequest& req_;
     const RouteParam*      params_;
+    std::string_view       route_;
     uint32_t               param_count_;
 };
 

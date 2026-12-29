@@ -166,6 +166,7 @@ void ReactorHost::serve(const http::CoroHttpRequest& r, http::H2StreamWriter& w)
     call.authorization = r.find_header("authorization");
     call.user_agent = r.find_header("user-agent");
     call.timeout_ms = timeout_ms(r.find_header("grpc-timeout"));
+    call.client_fd = r.client_fd;
     call.body = r.body;
     WriterResponder out(w);
     IService* svc = factory_.create();

@@ -62,6 +62,7 @@ struct Call {
     std::string_view authorization;   // raw header value, empty when absent
     std::string_view user_agent;
     std::int64_t     timeout_ms = -1; // grpc-timeout, -1 when absent
+    int              client_fd = -1;  // the connection, to name the peer. Never read or write it.
     // Every request message, still gRPC-framed (5-byte prefix each). Use
     // next_message() to walk them.
     std::string_view body;

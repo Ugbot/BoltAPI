@@ -193,6 +193,10 @@ boltapi_add_test(boltapi_sse_test sse_test.cpp)
 if(WIN32)
     target_link_libraries(boltapi_sse_test PRIVATE ws2_32 mswsock)
 endif()
+boltapi_add_test(boltapi_stream_guard_test stream_guard_test.cpp)
+if(WIN32)
+    target_link_libraries(boltapi_stream_guard_test PRIVATE ws2_32 mswsock)
+endif()
 
 # M2: response compression — gzip middleware. Passes in BOTH modes: with zlib
 # (asserts Content-Encoding: gzip + roundtrip) and without (asserts identity).

@@ -350,6 +350,7 @@ ssize_t Conn::recv_some(std::uint8_t* p, std::size_t n) noexcept {
         return r <= 0 ? -1 : r;
     }
     const int cap = n > 0x40000000u ? 0x40000000 : static_cast<int>(n);
+    ERR_clear_error();  // SSL_get_error reads the thread's queue: another connection's error must not be in it
     const int r = SSL_read(ssl_, p, cap);
     if (r > 0) { tls_retries_ = 0; return r; }
     const int e = SSL_get_error(ssl_, r);
@@ -369,6 +370,7 @@ bool Conn::write_all(const void* src, std::size_t n) noexcept {
             w = net::sys::send_bytes(fd_, p + sent, n - sent);
         } else {
             const std::size_t left = n - sent;
+            ERR_clear_error();
             const int r = SSL_write(ssl_, p + sent,
                                     left > 0x40000000u ? 0x40000000 : static_cast<int>(left));
             const int e = r > 0 ? SSL_ERROR_NONE : SSL_get_error(ssl_, r);
@@ -788,6 +790,7 @@ void Conn::dispatch(Stream& s) noexcept {
     call.authorization = std::string_view(s.auth, s.auth_len);
     call.user_agent = std::string_view(s.agent, s.agent_len);
     call.timeout_ms = s.timeout_ms;
+    call.client_fd = fd_;
     call.body = s.body;
     svc_.handle(call, r);
     if (!s.finished) r.finish(Code::kInternal, "handler returned without a status");
@@ -907,6 +910,7 @@ SSL* tls_accept(SSL_CTX* ctx, int fd, int timeout_ms) noexcept {
     (void)::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
     SSL* ssl = SSL_new(ctx);
     if (ssl == nullptr) return nullptr;
+    ERR_clear_error();
     if (SSL_set_fd(ssl, fd) != 1 || SSL_accept(ssl) != 1) {
         SSL_free(ssl);
         return nullptr;
