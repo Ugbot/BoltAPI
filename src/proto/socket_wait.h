@@ -5,6 +5,7 @@
 // cannot be used at all and a listener would never accept again.
 
 #include <cassert>
+#include <cerrno>
 
 #include "boltapi/net/sys_compat.h"   // winsock, set up once; set_nonblocking
 
@@ -16,7 +17,7 @@
 namespace bolt::api::proto::detail {
 
 // 1 ready (readable, hung up or errored: the caller's read reports which),
-// 0 timeout, -1 error.
+// 0 timeout, -1 error. A signal counts as a timeout: every caller loops on its own budget.
 inline int wait_readable(int fd, int timeout_ms) noexcept {
     assert(fd >= 0);
     assert(timeout_ms >= 0);
@@ -30,6 +31,7 @@ inline int wait_readable(int fd, int timeout_ms) noexcept {
     p.fd = fd;
     p.events = POLLIN;
     const int r = ::poll(&p, 1, timeout_ms);
+    if (r < 0 && errno == EINTR) return 0;
 #endif
     if (r < 0) return -1;
     return r > 0 ? 1 : 0;

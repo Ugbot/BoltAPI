@@ -73,6 +73,11 @@ public:
     );
 
     /**
+     * Server mode over a socket the caller owns: `fd` is never closed here, not even when this fails.
+     */
+    static std::unique_ptr<TlsSocket> accept_borrowed(int fd, std::shared_ptr<TlsContext> context);
+
+    /**
      * Create TLS socket in client mode (connect)
      *
      * @param tcp_socket Connected TCP socket (moved)
@@ -179,6 +184,11 @@ public:
     int fd() const { return tcp_socket_.fd(); }
 
     /**
+     * Leave the fd open when this socket goes away: the caller closes it.
+     */
+    void disown_fd() noexcept { owns_fd_ = false; }
+
+    /**
      * Get underlying TCP socket (for event loop registration)
      */
     TcpSocket& get_tcp_socket() { return tcp_socket_; }
@@ -248,6 +258,7 @@ private:
     static std::string get_ssl_error(SSL* ssl, int ret);
 
     TcpSocket tcp_socket_;
+    bool owns_fd_ = true;  // false: whoever lent the fd closes it
     std::shared_ptr<TlsContext> context_;
     SSL* ssl_ = nullptr;
     BIO* rbio_ = nullptr;  // Read BIO (encrypted data from network)

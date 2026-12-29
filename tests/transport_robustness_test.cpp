@@ -9,7 +9,10 @@
 
 #include "boltapi/app.h"
 #include "boltapi/http/http2_connection.h"
+#include "boltapi/net/coro_tls_socket.h"
 #include "boltapi/net/sys_compat.h"
+#include "boltapi/net/tls_context.h"
+#include "boltapi/net/tls_socket.h"
 
 #include <gtest/gtest.h>
 #include <openssl/err.h>
@@ -24,6 +27,13 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace api = bolt::api;
 namespace sys = bolt::api::net::sys;
@@ -271,6 +281,111 @@ TEST_F(TransportRobustness, PeerResetMidResponseKeepsServerUp) {
     EXPECT_EQ(body_of(http1_get(kPlainPort, false, "/ping", false)), "pong");
     EXPECT_EQ(body_of(http1_get(kTlsPort, true, "/ping", false)), "pong");
 }
+
+#if !defined(_WIN32)
+int open_fds() {
+    int n = 0;
+    for (int fd = 0; fd < 1024; ++fd) n += ::fcntl(fd, F_GETFD) != -1 ? 1 : 0;
+    return n;
+}
+
+// G2CHK-1521: the server closed each HTTPS socket twice; the second close hit whatever had the number by then.
+TEST_F(TransportRobustness, HttpsConnectionsCloseOnlyTheirOwnSocket) {
+    (void)http1_get(kTlsPort, true, "/ping", false);
+    const int before = open_fds();
+    std::atomic<bool> stop{false};
+    std::atomic<int> closed_under_us{0}, opened{0};
+    std::vector<std::thread> openers;
+    for (int t = 0; t < 4; ++t) {
+        openers.emplace_back([&, t] {
+            // Each thread opens a file of its own: a stolen number is retaken at once, so only the inode tells.
+            const std::string path = ::testing::TempDir() + "boltapi-fd-" + std::to_string(::getpid()) + "-" + std::to_string(t);
+            const int own = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+            struct stat me {};
+            if (own < 0 || ::fstat(own, &me) != 0) { closed_under_us.fetch_add(1); return; }
+            std::array<int, 16> held;
+            held.fill(-1);
+            const auto drop = [&](int fd) {
+                struct stat st {};
+                if (fd < 0) return;
+                if (::fstat(fd, &st) != 0 || st.st_ino != me.st_ino) closed_under_us.fetch_add(1);
+                else (void)::close(fd);
+            };
+            for (std::size_t i = 0; !stop.load(std::memory_order_acquire); i = (i + 1) % held.size()) {
+                drop(held[i]);
+                held[i] = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+                opened.fetch_add(1);
+            }
+            for (const int fd : held) drop(fd);
+            drop(own);
+            (void)::unlink(path.c_str());
+        });
+    }
+    std::size_t max_frame = 0;
+    bool window_ok = false;
+    for (int i = 0; i < 150; ++i) {
+        EXPECT_EQ(body_of(http1_get(kTlsPort, true, "/ping", false)), "pong");
+        if (i % 25 == 0) EXPECT_EQ(h2_get_big(kTlsPort, true, &max_frame, &window_ok).size(), kBodySize);
+        Conn no_tls;                                     // a handshake that fails
+        ASSERT_TRUE(no_tls.open(kTlsPort, false, nullptr));
+        ASSERT_TRUE(no_tls.send_all("GET / HTTP/1.1\r\n\r\n", 18));
+    }
+    stop.store(true, std::memory_order_release);
+    for (auto& t : openers) t.join();
+    EXPECT_GT(opened.load(), 100);
+    EXPECT_EQ(closed_under_us.load(), 0);
+    for (int i = 0; i < 100 && open_fds() > before; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_LE(open_fds(), before) << "a connection's socket was left open";
+}
+
+// One reactor thread serves many connections: a failed one leaves its error in the thread's OpenSSL queue.
+TEST_F(TransportRobustness, AnotherConnectionsErrorDoesNotFailThisOne) {
+    Conn raw;
+    ASSERT_TRUE(raw.open(kTlsPort, false, nullptr));
+    ASSERT_EQ(sys::set_nonblocking(raw.fd), 0);
+    auto client = api::net::TlsSocket::connect(api::net::TcpSocket(::dup(raw.fd)), api::net::TlsContext::create_client());
+    ASSERT_NE(client, nullptr);
+    int step = 1;
+    for (int i = 0; i < 1000 && step == 1; ++i) {
+        (void)client->process_incoming();
+        step = client->handshake();
+        (void)client->flush();
+        if (step == 1) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_EQ(step, 0) << client->get_error();
+    char buf[16];
+    for (int i = 0; i < 50; ++i) {  // take the session tickets first: OpenSSL clears the queue while it handles them
+        (void)client->process_incoming();
+        ASSERT_EQ(client->read(buf, sizeof(buf)), -1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    ERR_raise(ERR_LIB_SSL, ERR_R_INTERNAL_ERROR);
+    errno = 0;
+    EXPECT_EQ(client->read(buf, sizeof(buf)), -1);
+    EXPECT_EQ(errno, EAGAIN) << "nothing to read yet, not a failure: " << client->get_error();
+    ERR_clear_error();
+}
+
+TEST(TlsSocketFd, ABorrowedSocketStaysOpen) {
+    int sv[2];
+    ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+    std::shared_ptr<api::net::TlsContext> ctx = api::net::TlsContext::create_client();
+    ASSERT_NE(ctx, nullptr);
+    {
+        auto lent = api::net::TlsSocket::accept_borrowed(sv[0], ctx);
+        ASSERT_NE(lent, nullptr);
+        api::net::TlsSocket moved(std::move(*lent));
+        EXPECT_EQ(moved.fd(), sv[0]);
+    }
+    EXPECT_NE(::fcntl(sv[0], F_GETFD), -1);
+    api::net::IODispatcher io{api::net::IODispatcherConfig{}};
+    { api::net::CoroTlsSocket served(io, sv[0], ctx); }
+    EXPECT_NE(::fcntl(sv[0], F_GETFD), -1) << "the connection handler closes it, not the wrapper";
+    { auto owned = api::net::TlsSocket::accept(api::net::TcpSocket(sv[0]), ctx); }
+    EXPECT_EQ(::fcntl(sv[0], F_GETFD), -1);
+    (void)::close(sv[1]);
+}
+#endif
 
 // SSE over TLS: SSEWriter(io, fd) must write through the TLS socket (it used
 // to write cleartext into the TLS stream).

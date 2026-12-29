@@ -20,15 +20,8 @@ CoroTlsSocket::CoroTlsSocket(IODispatcher& io, int fd, std::shared_ptr<TlsContex
     // Set non-blocking
     sys::set_nonblocking(fd);
 
-    // Create TcpSocket wrapper (it won't own the fd in this path)
-    TcpSocket tcp_socket(fd);
-    tcp_socket.release();  // Don't close on destructor - we manage the fd
-
-    // Create a new TcpSocket for the TlsSocket (it will be moved)
-    TcpSocket tcp_for_tls(fd);
-
-    // Create TlsSocket
-    tls_socket_ = TlsSocket::accept(std::move(tcp_for_tls), std::move(context));
+    // The connection handler closes the fd. A second close here could hit whatever got the number since.
+    tls_socket_ = TlsSocket::accept_borrowed(fd, std::move(context));
     if (!tls_socket_) {
         error_message_ = "Failed to create TLS socket";
     }
@@ -41,7 +34,7 @@ CoroTlsSocket::CoroTlsSocket(IODispatcher& io, std::unique_ptr<TlsSocket> tls_so
 }
 
 CoroTlsSocket::~CoroTlsSocket() {
-    // TlsSocket destructor handles cleanup
+    // The fd stays open: its owner closes it
 }
 
 CoroTlsSocket::CoroTlsSocket(CoroTlsSocket&& other) noexcept
@@ -178,6 +171,7 @@ core::coro_task<ssize_t> CoroTlsSocket::write(const void* buffer, size_t len) {
 void CoroTlsSocket::close() {
     if (tls_socket_) {
         io_.async_close(fd_);
+        tls_socket_->disown_fd();
         tls_socket_.reset();
     }
     fd_ = -1;

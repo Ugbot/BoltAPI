@@ -151,6 +151,9 @@ inline constexpr std::uint64_t kBoltMaxFieldsCeiling = 1u << 20;
     X(bolt_tls_write_retries, kInvariant, "retries", ::bolt::api::kBoltTlsWriteRetries, \
       ::bolt::api::kBoltTlsWriteRetries, ::bolt::api::kBoltTlsWriteRetries, nullptr, \
       nullptr, "SSL_write retries on one Neo4j Bolt TLS write")                 \
+    X(identity_bytes, kInvariant, "bytes", ::bolt::api::kIdentityBytes,          \
+      ::bolt::api::kIdentityBytes, ::bolt::api::kIdentityBytes, nullptr, nullptr, \
+      "signed-in caller a host hands to a wire server's executor")              \
     X(router_max_params, kInvariant, "params", ::bolt::api::kMaxParams,          \
       ::bolt::api::kMaxParams, ::bolt::api::kMaxParams, nullptr, nullptr,       \
       "path parameters captured per route match")                               \

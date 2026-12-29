@@ -17,6 +17,7 @@ inline constexpr std::uint64_t kHqMaxStreams = 48;           // hq-interop reque
 inline constexpr std::int64_t kBoltMaxOffsetSeconds = 18 * 3600;  // Bolt time zone offset, +-18:00
 inline constexpr std::uint32_t kBoltMaxZoneIdBytes = 64;     // longest IANA zone id sent
 inline constexpr std::uint32_t kBoltTlsWriteRetries = 1u << 16;  // SSL_write WANT_READ/WRITE spins before the write fails
+inline constexpr std::size_t kIdentityBytes = 512;           // proto::Identity, the host's signed-in caller
 inline constexpr std::uint32_t kBoltMaxPathHops = 1u << 16;  // Path indices / 2
 
 }  // namespace bolt::api

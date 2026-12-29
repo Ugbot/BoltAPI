@@ -26,6 +26,7 @@
 #include "boltapi/net/tls_context.h"
 #include "socket_wait.h"
 
+#include <openssl/err.h>
 #include <openssl/ssl.h>
 
 #include <cstdio>
@@ -67,6 +68,7 @@ ssize_t conn_read(int fd, void* p, std::size_t n) noexcept {
         const ssize_t r = net::sys::recv_bytes(fd, p, n);
         return r <= 0 ? -1 : r;
     }
+    ERR_clear_error();  // SSL_get_error reads the thread's queue: another connection's error must not be in it
     const int r = SSL_read(t_ssl, p, n > 0x40000000u ? 0x40000000 : static_cast<int>(n));
     if (r > 0) return r;
     const int e = SSL_get_error(t_ssl, r);
@@ -76,6 +78,7 @@ ssize_t conn_read(int fd, void* p, std::size_t n) noexcept {
 ssize_t conn_write(int fd, const void* p, std::size_t n) noexcept {
     if (t_ssl == nullptr) return net::sys::send_bytes(fd, p, n);
     for (std::uint32_t tries = 0; tries < ::bolt::api::kBoltTlsWriteRetries; ++tries) {
+        ERR_clear_error();
         const int w = SSL_write(t_ssl, p, n > 0x40000000u ? 0x40000000 : static_cast<int>(n));
         if (w > 0) return w;
         const int e = SSL_get_error(t_ssl, w);
@@ -98,6 +101,7 @@ SSL* tls_accept(SSL_CTX* ctx, int fd, int timeout_ms) noexcept {
     (void)::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
     SSL* ssl = SSL_new(ctx);
     if (ssl == nullptr) return nullptr;
+    ERR_clear_error();
     if (SSL_set_fd(ssl, fd) != 1 || SSL_accept(ssl) != 1) {
         SSL_free(ssl);
         return nullptr;
