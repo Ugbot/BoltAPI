@@ -413,6 +413,10 @@ struct CoroUnifiedServerConfig {
     // Backlog
     int backlog = 1024;
 
+    // >= 0: the one enabled listener accepts on this socket, already bound and listening; host and port are not used.
+    // The server owns it from start_background() on.
+    int listen_fd = -1;
+
     // Request timeout configuration
     uint32_t request_timeout_ms = 30000;  // Max time for request to be received (30s)
     uint32_t idle_timeout_ms = 60000;     // Max time between requests on keep-alive (60s)
@@ -753,7 +757,7 @@ private:
 
     // HTTP/2 with streamed responses: a reader (this coroutine), one writer
     // coroutine owning the socket's writes, and handlers on blocking workers.
-    core::coro_task<void> handle_http2_stream_connection(net::IODispatcher& io, int fd,
+    core::coro_task<void> handle_http2_stream_connection(net::IODispatcher& io, int fd, net::CoroTlsSocket* tls,
                                                          const uint8_t* initial, size_t initial_len,
                                                          size_t io_thread_index);
 
