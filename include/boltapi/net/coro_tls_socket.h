@@ -108,6 +108,12 @@ public:
      */
     const std::string& get_error() const;
 
+    /**
+     * The TLS state itself, for a connection read and written by different parties (coro_h2_stream.cpp). None of its
+     * calls blocks; the caller runs them under one lock and waits for the socket outside it.
+     */
+    TlsSocket* raw() noexcept { return tls_socket_.get(); }
+
 private:
     IODispatcher& io_;
     std::unique_ptr<TlsSocket> tls_socket_;

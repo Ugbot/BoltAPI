@@ -1,11 +1,12 @@
 // gRPC server mode on the boltapi reactor (Config::reactor): one
-// CoroUnifiedServer on the cleartext port; every gRPC call runs on a blocking
-// worker and streams its responses through an H2StreamWriter, while the
-// connection's reader keeps serving WINDOW_UPDATE, RST_STREAM and other
-// calls. The thread-per-connection server stays for TLS and Unix sockets.
+// CoroUnifiedServer on the server's own socket, cleartext or TLS, TCP or Unix;
+// every gRPC call runs on a blocking worker and streams its responses through
+// an H2StreamWriter, while the connection's reader keeps serving
+// WINDOW_UPDATE, RST_STREAM and other calls.
 #ifdef BOLTAPI_WITH_FLIGHT_SQL
 
 #include "grpc_reactor.h"
+#include "grpc_listener.h"
 
 #include "boltapi/proto/flight_sql_codec.h"
 #include "boltapi/server/coro_unified_server.h"
@@ -123,15 +124,25 @@ ReactorHost::ReactorHost(const Config& cfg, IServiceFactory& factory) noexcept
 ReactorHost::~ReactorHost() { stop(); }
 
 Status ReactorHost::start() noexcept {
-    if (cfg_.port == 0 || cfg_.tls_enabled() || !cfg_.unix_path.empty()) {
+    const bool tls = cfg_.tls_enabled();
+    // The server makes its own certificate when it has none: half a pair must fail here instead.
+    if (tls && (cfg_.tls_cert_file.empty() != cfg_.tls_key_file.empty() || cfg_.tls_cert_pem.empty() != cfg_.tls_key_pem.empty())) {
         return Status(core::error_code::invalid_state);
     }
+    listener_ = std::make_unique<Listener>(cfg_.host, cfg_.port, cfg_.unix_path);
+    if (const Status s = listener_->start(); s.is_err()) { listener_.reset(); return s; }
     http::CoroUnifiedServerConfig sc;
-    sc.enable_tls = false;
-    sc.enable_http1_cleartext = true;
+    sc.enable_tls = tls;
+    sc.enable_http1_cleartext = !tls;
     sc.enable_h2c = true;
     sc.host = cfg_.host;
-    sc.http1_port = cfg_.port;
+    sc.http1_port = sc.tls_port = listener_->local_port();
+    sc.cert_file = cfg_.tls_cert_file;
+    sc.key_file = cfg_.tls_key_file;
+    sc.cert_data = cfg_.tls_cert_pem;
+    sc.key_data = cfg_.tls_key_pem;
+    sc.alpn_protocols = {"h2"};
+    sc.listen_fd = listener_->release_socket();
     sc.num_io_threads = 1;
     sc.num_workers = 2;
     // One blocking worker per concurrent call: a session's long ExecutePlan
@@ -155,6 +166,8 @@ Status ReactorHost::start() noexcept {
         [this](const http::CoroHttpRequest& r, http::H2StreamWriter& w) { serve(r, w); });
     if (server_->start_background() != 0) {
         server_.reset();
+        listener_->stop();
+        listener_.reset();
         return Status(core::error_code::internal_error);
     }
     return Status();
@@ -182,6 +195,12 @@ void ReactorHost::serve(const http::CoroHttpRequest& r, http::H2StreamWriter& w)
 void ReactorHost::stop() noexcept {
     if (server_ != nullptr) server_->stop();
     server_.reset();
+    if (listener_ != nullptr) listener_->stop();   // removes the Unix path
+    listener_.reset();
+}
+
+std::uint16_t ReactorHost::local_port() const noexcept {
+    return listener_ != nullptr ? listener_->local_port() : std::uint16_t{0};
 }
 
 }  // namespace bolt::api::proto::grpc

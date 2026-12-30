@@ -136,10 +136,9 @@ struct Config {
     std::string   tls_key_file;
     std::string   tls_cert_pem;
     std::string   tls_key_pem;
-    // Cleartext TCP only: host calls on the boltapi reactor (one reader and
-    // one writer per connection, every call on a blocking worker, calls of a
-    // connection concurrent) instead of a thread per connection. TLS and
-    // unix_path keep the thread-per-connection server. Needs a fixed port.
+    // Host calls on the boltapi reactor (one reader and one writer per
+    // connection, every call on a blocking worker, calls of a connection
+    // concurrent) instead of a thread per connection.
     bool          reactor = false;
 
     bool tls_enabled() const noexcept {

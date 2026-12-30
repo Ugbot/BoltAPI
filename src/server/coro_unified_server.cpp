@@ -851,6 +851,7 @@ CoroUnifiedServer::CoroUnifiedServer(const CoroUnifiedServerConfig& config)
 
 CoroUnifiedServer::~CoroUnifiedServer() {
     stop();
+    if (config_.listen_fd >= 0) net::sys::close_socket(config_.listen_fd);   // no listener took it
 }
 
 // =============================================================================
@@ -958,8 +959,8 @@ int CoroUnifiedServer::start_background() {
 
     stop_requested_.store(false, std::memory_order_relaxed);
 
-    // Set global instance for signal handlers
-    s_instance_ = this;
+    // The instance the signal handlers stop: a second server in the process that asked for none leaves it alone.
+    if (config_.enable_signal_handlers || s_instance_ == nullptr) s_instance_ = this;
 
     // Install signal handlers if enabled
     if (config_.enable_signal_handlers) {
@@ -976,7 +977,7 @@ int CoroUnifiedServer::start_background() {
     if (fixed_slots > kFixedStreamMaxSlots) {
         error_message_ = "fixed stream slot count exceeds kFixedStreamMaxSlots";
         shutdown_state_.store(CoroShutdownState::STOPPED, std::memory_order_release);
-        s_instance_ = nullptr;
+        if (s_instance_ == this) s_instance_ = nullptr;
         return -1;
     }
     // Dispose previous stopped engines before their backing slots on restart.
@@ -988,7 +989,7 @@ int CoroUnifiedServer::start_background() {
     if (!fixed_stream_pool_ || !fixed_stream_pool_->valid()) {
         error_message_ = "could not allocate fixed stream startup slots";
         shutdown_state_.store(CoroShutdownState::STOPPED, std::memory_order_release);
-        s_instance_ = nullptr;
+        if (s_instance_ == this) s_instance_ = nullptr;
         return -1;
     }
 
@@ -1060,7 +1061,7 @@ int CoroUnifiedServer::start_background() {
                 worker_pool_->stop();
                 io_dispatcher_->stop();
                 shutdown_state_.store(CoroShutdownState::STOPPED, std::memory_order_release);
-                s_instance_ = nullptr;
+                if (s_instance_ == this) s_instance_ = nullptr;
                 return -1;
             }
 
@@ -1077,7 +1078,7 @@ int CoroUnifiedServer::start_background() {
             worker_pool_->stop();
             io_dispatcher_->stop();
             shutdown_state_.store(CoroShutdownState::STOPPED, std::memory_order_release);
-            s_instance_ = nullptr;
+            if (s_instance_ == this) s_instance_ = nullptr;
             return -1;
         }
 
@@ -1089,6 +1090,7 @@ int CoroUnifiedServer::start_background() {
         tls_listener_config.host = config_.host;
         tls_listener_config.port = config_.tls_port;
         tls_listener_config.backlog = config_.backlog;
+        tls_listener_config.listen_fd = std::exchange(config_.listen_fd, -1);
         tls_listener_config.num_io_threads = config_.num_io_threads;
         tls_listener_config.num_workers = config_.num_workers;
 
@@ -1109,7 +1111,7 @@ int CoroUnifiedServer::start_background() {
             worker_pool_->stop();
             io_dispatcher_->stop();
             shutdown_state_.store(CoroShutdownState::STOPPED, std::memory_order_release);
-            s_instance_ = nullptr;
+            if (s_instance_ == this) s_instance_ = nullptr;
             return -1;
         }
 
@@ -1123,6 +1125,7 @@ int CoroUnifiedServer::start_background() {
         http1_listener_config.host = http1_host;
         http1_listener_config.port = config_.http1_port;
         http1_listener_config.backlog = config_.backlog;
+        http1_listener_config.listen_fd = std::exchange(config_.listen_fd, -1);
         http1_listener_config.num_io_threads = config_.num_io_threads;
         http1_listener_config.num_workers = config_.num_workers;
 
@@ -1144,7 +1147,7 @@ int CoroUnifiedServer::start_background() {
             worker_pool_->stop();
             io_dispatcher_->stop();
             shutdown_state_.store(CoroShutdownState::STOPPED, std::memory_order_release);
-            s_instance_ = nullptr;
+            if (s_instance_ == this) s_instance_ = nullptr;
             return -1;
         }
 
@@ -2165,11 +2168,11 @@ core::coro_task<void> CoroUnifiedServer::handle_http2_connection(
     net::IODispatcher& io, int fd, net::CoroTlsSocket* tls,
     const uint8_t* initial, size_t initial_len) {
 
-    if (tls == nullptr && h2_stream_handler_ && io.worker_pool() != nullptr) {
+    if (h2_stream_handler_ && io.worker_pool() != nullptr) {
         const std::size_t current = io.current_io_thread_index();
         if (current < io.io_thread_count() || io.io_thread_count() == 1 || !io.per_thread_engines()) {
             const std::size_t owner = current < io.io_thread_count() ? current : 0;
-            co_await handle_http2_stream_connection(io, fd, initial, initial_len, owner);
+            co_await handle_http2_stream_connection(io, fd, tls, initial, initial_len, owner);
             co_return;
         }
     }

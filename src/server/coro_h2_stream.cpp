@@ -8,11 +8,13 @@
 //              (head / data / trailers) and never touch the Http2Connection.
 // The writer moves queued ops into the Http2Connection while the stream's
 // unsent bytes are under kH2StreamBytes, so a handler blocks (data()) rather
-// than buffer past the peer's flow-control window. Cleartext only: a TLS
-// socket is not safe to read and write from two coroutines at once.
+// than buffer past the peer's flow-control window. The TLS state of a TLS
+// connection is read and written under that mutex too: its calls encrypt and
+// decrypt in memory and never block, and the waits for the socket are outside.
 
 #include "boltapi/server/coro_unified_server.h"
 #include "boltapi/http/http2_connection.h"
+#include "boltapi/net/coro_tls_socket.h"
 
 #include <cassert>
 #include <cerrno>
@@ -76,9 +78,14 @@ struct H2Shared {
     bool writing = false;
     bool deferred = false;      // the writer woke while a handler was writing
     std::string backlog;
+    net::TlsSocket* tls = nullptr;   // null = cleartext; owned by the reader's caller
+    bool tls_unsent = false;         // the same for TLS: records the socket has not taken yet
     int fd = -1;
     std::coroutine_handle<> writer{};
     std::coroutine_handle<> reader{};
+
+    // Caller holds mu. Something written earlier has not left yet.
+    bool behind() const noexcept { return !backlog.empty() || tls_unsent; }
 
     // Caller holds mu; returns the handle to post after unlocking.
     std::coroutine_handle<> signal_writer() noexcept {
@@ -161,12 +168,41 @@ void frame_ops(H2Shared& c) {
     });
 }
 
+// Encrypt `out` behind what TLS still holds and send what the socket takes. Caller holds mu. False = the socket is dead;
+// true with c.tls_unsent = the rest waits until the socket is writable.
+bool tls_send(H2Shared& c, std::string* out) noexcept {
+    assert(c.tls != nullptr && out != nullptr);
+    if (!out->empty() && c.tls->write(out->data(), out->size()) != static_cast<ssize_t>(out->size())) return false;
+    out->clear();
+    c.tls_unsent = !c.tls->flush();
+    return c.tls->get_state() == net::TlsState::CONNECTED;
+}
+
+// Decrypted bytes: > 0, 0 = closed, -1 = failed. `buf` is only the reader's.
+core::coro_task<ssize_t> tls_read(H2Shared* c, void* buf, std::size_t len) {
+    assert(c != nullptr && c->tls != nullptr && len > 0);
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> lk(c->mu);
+            const ssize_t n = c->tls->read(buf, len);
+            if (n >= 0) co_return n;
+            if (errno != EAGAIN && errno != EWOULDBLOCK) co_return -1;
+        }
+        const ssize_t r = co_await c->io->async_read(c->fd, buf, 0);   // wait until readable
+        if (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK) co_return -1;
+        std::lock_guard<std::mutex> lk(c->mu);
+        if (const ssize_t in = c->tls->process_incoming(); in <= 0) co_return in;
+    }
+}
+
 core::detached_task h2_writer(std::shared_ptr<H2Shared> keep, int fd) {
     H2Shared* c = keep.get();
     std::string out;
     for (;;) {
         co_await WriterReady{c};
         bool closing = false;
+        bool failed = false;
+        bool idle = false;
         {
             std::lock_guard<std::mutex> lk(c->mu);
             c->wake = false;
@@ -182,22 +218,37 @@ core::detached_task h2_writer(std::shared_ptr<H2Shared> keep, int fd) {
                 c->h2->commit_output(n);
             }
             closing = c->closing;
+            idle = out.empty() && !c->tls_unsent;
+            if (c->tls != nullptr) failed = !tls_send(*c, &out);
+        }
+        if (c->tls != nullptr) {
+            for (bool more = true; more && !failed;) {
+                {
+                    std::lock_guard<std::mutex> lk(c->mu);
+                    if (c->tls_unsent) failed = !tls_send(*c, &out);
+                    more = c->tls_unsent && !failed;
+                }
+                if (!more) break;
+                const ssize_t w = co_await c->io->async_write(fd, nullptr, 0);   // wait until writable
+                failed = w < 0 && errno != EAGAIN && errno != EWOULDBLOCK;
+            }
         }
         std::size_t off = 0;
-        while (off < out.size()) {
+        while (off < out.size()) {   // cleartext: TLS took all of it above
             const ssize_t w = co_await c->io->async_write(fd, out.data() + off, out.size() - off);
             if (w <= 0) break;
             off += static_cast<std::size_t>(w);
         }
+        failed = failed || off < out.size();
         {
             std::lock_guard<std::mutex> lk(c->mu);
             c->writing = false;
-            if (off < out.size()) {
+            if (failed) {
                 c->write_failed = true;
                 for (auto& s : c->streams) { s->cancelled = true; s->cv.notify_all(); }
             }
         }
-        if (closing && out.empty()) break;
+        if (closing && (idle || failed)) break;
     }
     std::coroutine_handle<> r{};
     {
@@ -213,7 +264,7 @@ core::detached_task h2_writer(std::shared_ptr<H2Shared> keep, int fd) {
 // blocking; the unwritten rest goes to the backlog. `lk` holds mu on entry
 // and exit, released around the send.
 void direct_write(H2Shared* c, std::unique_lock<std::mutex>& lk) {
-    assert(!c->writing && c->backlog.empty());
+    assert(!c->writing && !c->behind());
     c->writing = true;
     frame_ops(*c);
     std::string out;
@@ -223,9 +274,10 @@ void direct_write(H2Shared* c, std::unique_lock<std::mutex>& lk) {
         out.append(reinterpret_cast<const char*>(p), n);
         c->h2->commit_output(n);
     }
-    lk.unlock();
     std::size_t off = 0;
     bool failed = false;
+    if (c->tls != nullptr) failed = !tls_send(*c, &out);
+    lk.unlock();
 #ifdef MSG_NOSIGNAL
     constexpr int kFlags = MSG_DONTWAIT | MSG_NOSIGNAL;
 #else
@@ -261,11 +313,11 @@ bool push(H2StreamOut* s, H2Op op) {
         if (op.kind == H2Op::Kind::kHead) s->head_queued = true;
         s->queued += op.bytes.size();
         s->ops.push_back(std::move(op));
-        if (c->writing || c->closing || c->write_failed || !c->backlog.empty() || c->h2 == nullptr) {
+        if (c->writing || c->closing || c->write_failed || c->behind() || c->h2 == nullptr) {
             h = c->signal_writer();
         } else {
             direct_write(c, lk);
-            if (!c->backlog.empty() || c->wake) h = c->signal_writer();
+            if (c->behind() || c->wake) h = c->signal_writer();
         }
     }
     c->post(h);
@@ -347,7 +399,7 @@ void run_stream(const std::shared_ptr<H2StreamOut>& s, const H2StreamHandler& ha
 }  // namespace
 
 core::coro_task<void> CoroUnifiedServer::handle_http2_stream_connection(
-    net::IODispatcher& io, int fd, const uint8_t* initial, size_t initial_len,
+    net::IODispatcher& io, int fd, net::CoroTlsSocket* tls, const uint8_t* initial, size_t initial_len,
     size_t io_thread_index) {
     http2::Http2Connection h2(true);
     h2.set_max_request_body(config_.max_body_size);
@@ -356,6 +408,8 @@ core::coro_task<void> CoroUnifiedServer::handle_http2_stream_connection(
     shared->io = &io;
     shared->io_index = io_thread_index;
     shared->fd = fd;
+    shared->tls = tls != nullptr ? tls->raw() : nullptr;
+    assert(tls == nullptr || (shared->tls != nullptr && initial_len == 0));
     std::vector<CoroHttpRequest> pending;
     std::vector<std::uint32_t> pending_ids;
     h2.set_request_callback([&](http2::Http2Stream* stream) {
@@ -377,6 +431,8 @@ core::coro_task<void> CoroUnifiedServer::handle_http2_stream_connection(
             std::memcpy(buffer, initial, initial_len);
             n = static_cast<ssize_t>(initial_len);
             initial_len = 0;
+        } else if (shared->tls != nullptr) {
+            n = co_await tls_read(shared.get(), buffer, kReadBytes);
         } else {
             n = co_await io.async_read(fd, buffer, kReadBytes);
         }
@@ -457,6 +513,7 @@ core::coro_task<void> CoroUnifiedServer::handle_http2_stream_connection(
         // Handlers still running hold `shared`; none touches h2 again.
         std::lock_guard<std::mutex> lk(shared->mu);
         shared->h2 = nullptr;
+        shared->tls = nullptr;
     }
     io.async_close(fd);
 }
