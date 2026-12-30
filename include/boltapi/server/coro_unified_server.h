@@ -25,6 +25,7 @@
 #include "boltapi/net/tls_context.h"
 #include "boltapi/net/coro_tls_socket.h"
 #include "boltapi/server/drain_gate.h"
+#include "boltapi/server/parked_reads.h"
 #include "boltapi/http/dispatch_task.h"
 #include "boltapi/http/fixed_stream_limits.h"
 #include "boltapi/http/http1_parser.h"
@@ -788,6 +789,7 @@ private:
     std::unique_ptr<H1FixedStreamPool> fixed_stream_pool_;
 
     // Workers and I/O infrastructure
+    ParkedReads parked_reads_;   // ended when a drain begins; outlives the connections' frames
     std::unique_ptr<core::WorkerThreadPool> worker_pool_;
     std::unique_ptr<net::IODispatcher> io_dispatcher_;
 

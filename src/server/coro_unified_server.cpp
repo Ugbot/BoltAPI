@@ -1239,7 +1239,7 @@ bool CoroUnifiedServer::shutdown_gracefully() {
     }
 
     std::cout << "[CoroUnifiedServer] Initiating graceful shutdown..." << std::endl;
-    stop_requested_.store(true, std::memory_order_release);
+    stop_requested_.store(true, std::memory_order_seq_cst);   // before end_all(): see ParkedRead::park
 
     // Stop accepting new connections
     if (tls_listener_) {
@@ -1248,6 +1248,8 @@ bool CoroUnifiedServer::shutdown_gracefully() {
     if (cleartext_listener_) {
         cleartext_listener_->stop();
     }
+
+    (void)parked_reads_.end_all();
 
     // Wait for active connections to drain
     auto deadline = std::chrono::steady_clock::now() +
@@ -1438,6 +1440,7 @@ core::coro_task<void> CoroUnifiedServer::handle_http1_connection(
     auto request_timeout = std::chrono::milliseconds(config_.request_timeout_ms);
     auto idle_timeout = std::chrono::milliseconds(config_.idle_timeout_ms);
     bool is_first_request = true;
+    ParkedRead idle(parked_reads_, fd);
 
     bool keep_alive = true;
     // Per-connection reusable response buffer — clear() retains capacity, so
@@ -1494,8 +1497,14 @@ core::coro_task<void> CoroUnifiedServer::handle_http1_connection(
             // Read more data into current buffer. Cleartext takes the dispatcher
             // awaitable DIRECTLY (no conn_read coroutine frame — zero alloc on the
             // hot path); TLS keeps the framed helper.
+            const bool between = buf_len == 0;   // no part of a request is here
+            if (between) {
+                idle.park();
+                if (stop_requested_.load(std::memory_order_seq_cst)) { idle.unpark(); break; }
+            }
             ssize_t n = tls ? co_await conn_read(io, fd, tls, buf + buf_len, buf_cap - buf_len)
                             : co_await io.async_read(fd, buf + buf_len, buf_cap - buf_len);
+            if (between) idle.unpark();
             if (n <= 0) {
                 io.async_close(fd);
                 co_return;
@@ -2221,6 +2230,8 @@ core::coro_task<void> CoroUnifiedServer::handle_http2_connection(
         pending_requests.push_back(PendingH2Request{stream->id(), std::move(req)});
     });
 
+    ParkedRead idle(parked_reads_, fd);
+
     // Main I/O loop
     while (!stop_requested_.load(std::memory_order_relaxed)) {
         // Send any pending output
@@ -2243,7 +2254,13 @@ core::coro_task<void> CoroUnifiedServer::handle_http2_connection(
             n = static_cast<ssize_t>(initial_len);
             initial_len = 0;
         } else {
+            const bool between = h2_conn.open_stream_count() == 0;
+            if (between) {
+                idle.park();
+                if (stop_requested_.load(std::memory_order_seq_cst)) { idle.unpark(); break; }
+            }
             n = co_await conn_read(io, fd, tls, buffer, BUFFER_SIZE);
+            if (between) idle.unpark();
         }
         if (n <= 0) {
             break;  // Connection closed or error
@@ -2349,6 +2366,7 @@ core::coro_task<void> CoroUnifiedServer::handle_websocket_connection(
     static constexpr size_t WS_BUFFER_SIZE = 16384;
     uint8_t buffer[WS_BUFFER_SIZE];
     size_t buffer_len = 0;
+    ParkedRead idle(parked_reads_, fd);
 
     while (!stop_requested_.load(std::memory_order_relaxed) && ws_conn.is_open()) {
         // Send any pending output first
@@ -2358,7 +2376,14 @@ core::coro_task<void> CoroUnifiedServer::handle_websocket_connection(
         }
 
         // Read incoming WebSocket frames
-        ssize_t n = co_await conn_read(io, fd, tls,buffer + buffer_len, WS_BUFFER_SIZE - buffer_len);
+        idle.park();
+        const bool stopping = stop_requested_.load(std::memory_order_seq_cst);
+        ssize_t n = stopping ? 0 : co_await conn_read(io, fd, tls,buffer + buffer_len, WS_BUFFER_SIZE - buffer_len);
+        idle.unpark();
+        if (n <= 0 && stop_requested_.load(std::memory_order_relaxed)) {
+            ws_conn.close(1001, "server shutting down");
+            break;
+        }
         if (n <= 0) {
             // Connection closed or error
             if (ws_conn.on_close) {
