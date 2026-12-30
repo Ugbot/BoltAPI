@@ -75,6 +75,12 @@ if(WIN32)
     target_link_libraries(boltapi_shutdown_drain_wake_test PRIVATE ws2_32 mswsock)
 endif()
 
+# G2CHK-1563: idle clients do not hold a graceful stop to its deadline.
+boltapi_add_test(boltapi_graceful_idle_test graceful_idle_test.cpp)
+if(WIN32)
+    target_link_libraries(boltapi_graceful_idle_test PRIVATE ws2_32 mswsock)
+endif()
+
 # App::offload: blocking handler work off the I/O thread (G2ETL-52).
 boltapi_add_test(boltapi_offload_test offload_test.cpp)
 if(WIN32)
